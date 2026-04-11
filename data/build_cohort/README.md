@@ -6,6 +6,14 @@ Scripts in this folder produce `cache/cohort_analysis_dataset.csv` and `.parquet
 
 From `chest_pain_analysis/` (activate the project venv if you use one):
 
+Before the first Phase C run (or after updating `tigercensuscodes.csv`), build the Kansas BG→ZCTA lookup used for `patient_home_zcta5`:
+
+```bash
+python -m build_cohort.gen_ks_bg_zcta
+```
+
+Then run phases:
+
 ```bash
 python -m build_cohort.build_cohort_dataset --phase A
 python -m build_cohort.build_cohort_dataset --phase B
@@ -42,12 +50,15 @@ Artifacts: `cache/intermediate/r07_diagnosis_keys.parquet`, `cache/intermediate/
 
 Joins Phase B index rows to deduplicated `diagnosis` (one row per `DiagnosisKey`), `departments`, `providers`, `patients`, and `tigercensuscodes` (block-group GEOID normalized to 12 digits, matching the approach in `02_build_cohort.py`).
 
-- **Output:** `cache/intermediate/phase_c_groups_abcd.parquet` (21,482 rows, 47 columns: Groups A–D as specified).
+- **Output:** `cache/intermediate/phase_c_groups_abcd.parquet` (21,482 rows, 51 columns: Groups A–D).
 - **Null rates:** `cache/intermediate/phase_c_summary.json` (`null_rates` per column).
 - **`index_dow`:** Monday = 0 through Sunday = 6 (`index_date.dt.weekday() - 1` in Polars).
 - **`patient_age_*`:** Approximate age = `index_year - PatientBirthYearBin` when the bin is in `[1900, index_year]`; otherwise age bins are `"unknown"`.
-- **`distance_to_index_department_km`:** All null (tract-to-tract distance not implemented).
-- **`is_rural_proxy`:** `TRUE` if `census_block_population <= 500`, `FALSE` if population known and above threshold, null if population missing.
+- **Geography / GEOID:** `CensusBlockGroupFipsCode` is forced to `Utf8` in the patient read; block-group GEOID for joins uses `geo_normalize.normalize_block_group_geoid12` (12 digits; 15-digit block codes use the block-group prefix).
+- **`patient_same_county_as_index_department`:** `TRUE` when the patient’s home block-group **county** (first five digits of the 12-digit GEOID) equals the index department’s **county** derived from `departments.CensusTract` (11-digit tract GEOID, zero-padded). Null if either side is missing.
+- **`patient_census_county_fips_5` / `index_department_census_county_fips_5`:** Five-digit state+county FIPS. **`patient_census_tract_geoid_11`:** tract GEOID from the patient’s block group (first 11 digits).
+- **`patient_home_zcta5`:** 2020 ZCTA (ZIP Code Tabulation Area) from a **spatial join** of Tiger `CENTLAT`/`CENTLON` to national 2020 ZCTA cartographic boundaries (`pygris`). Mapping file: `build_cohort/resources/ks_geoid12_zcta20.parquet` — regenerate with `python -m build_cohort.gen_ks_bg_zcta` (requires `geopandas`, `pygris`). If the file is absent, this column is null.
+- **`is_rural_proxy`:** **Kansas** patients with a valid county FIPS: `FALSE` only in **six dense urban-core counties** (`KS_URBAN_METRO_COUNTY_FIPS5`: Johnson, Wyandotte, Sedgwick, Shawnee, Douglas, Riley); `TRUE` everywhere else in Kansas (including many OMB “metro” fringe counties). **Non-Kansas** patients: `TRUE` when `census_block_population <= cohort_config.RURAL_SMALL_BLOCKGROUP_POP_MAX` (default 2500); otherwise null if population is unknown. (The old “≤500 people per block group” rule almost never fired for typical block groups.)
 
 ## Phase E (completed)
 
@@ -79,7 +90,7 @@ Artifacts: `cache/intermediate/phase_e_prior_180d.parquet` (one row per `patient
 
 ## Phase G (completed)
 
-**Final outputs:** `cache/cohort_analysis_dataset.parquet` and `cache/cohort_analysis_dataset.csv` (**21,482 rows × 106 columns**). Machine-readable **per-column `dtype` and `null_rate`** are in `cache/intermediate/phase_g_summary.json`. Exact column order is defined in `build_cohort/column_order.py` (`COHORT_DATASET_COLUMN_ORDER`).
+**Final outputs:** `cache/cohort_analysis_dataset.parquet` and `cache/cohort_analysis_dataset.csv` (**21,482 rows × 110 columns** after the Phase C geography update). Machine-readable **per-column `dtype` and `null_rate`** are in `cache/intermediate/phase_g_summary.json`. Exact column order is defined in `build_cohort/column_order.py` (`COHORT_DATASET_COLUMN_ORDER`).
 
 ### Group G — 90-day outcomes
 
@@ -134,10 +145,10 @@ Join checks use `TRY_CAST(... AS BIGINT)` on durable keys and diagnosis keys to 
 
 ## Column dictionary
 
-- **Order & names:** `build_cohort/column_order.py` → `COHORT_DATASET_COLUMN_ORDER` (106 entries: A–I).
+- **Order & names:** `build_cohort/column_order.py` → `COHORT_DATASET_COLUMN_ORDER` (110 entries: A–I).
 - **Types & null rates:** `cache/intermediate/phase_g_summary.json` → keys `dtypes`, `null_rates`.
 - **Semantics by phase:** sections Phase C (A–D), E, F, G above; `cohort_config.py` for censor dates, ICD/keyword lists, rural threshold, and SDOH positive heuristics.
 
 ## Configuration
 
-Editable constants live in `cohort_config.py` (paths, censor dates, ICD prefixes, keyword lists, SDOH domain list, rural proxy threshold).
+Editable constants live in `cohort_config.py` (paths, censor dates, ICD prefixes, keyword lists, SDOH domain list, `KS_URBAN_METRO_COUNTY_FIPS5`, `RURAL_SMALL_BLOCKGROUP_POP_MAX` for non-KS rural heuristic).

@@ -69,8 +69,10 @@ from .cohort_config import (
     POST_INDEX_FOLLOW_DAYS,
     PRE_INDEX_LOOKBACK_DAYS,
     R07_KEYS_PARQUET,
-    RURAL_POPULATION_MAX,
+    KS_GEOID12_ZCTA_PARQUET,
+    KS_URBAN_METRO_COUNTY_FIPS5,
     RIGHT_CENSOR_INDEX_LAST,
+    RURAL_SMALL_BLOCKGROUP_POP_MAX,
     is_index_cardiac_candidate,
     patient_age_bin_five_year,
     patient_age_group_from_age,
@@ -79,6 +81,8 @@ from .cohort_config import (
 )
 
 from . import phase_g_assemble
+
+from .geo_normalize import normalize_block_group_geoid12, normalize_tract_geoid11
 
 from .pathway_90d import (
     PATHWAY_PRIORITY,
@@ -526,7 +530,11 @@ def phase_c() -> dict[str, Any]:
         CSV_PATIENT,
         null_values="NA",
         infer_schema_length=5000,
-        schema_overrides={"DurableKey": pl.Float64, "PatientBirthYearBin": pl.Float64},
+        schema_overrides={
+            "DurableKey": pl.Float64,
+            "PatientBirthYearBin": pl.Float64,
+            "CensusBlockGroupFipsCode": pl.Utf8,
+        },
     ).with_columns(pl.col("DurableKey").cast(pl.Int64).alias("patient_key"))
 
     tiger = (
@@ -562,25 +570,49 @@ def phase_c() -> dict[str, Any]:
     df = df.join(prov, on="index_attending_provider_key", how="left")
     df = df.join(pat, on="patient_key", how="left")
 
-    df = (
-        df.with_columns(
-            pl.col("CensusBlockGroupFipsCode")
-            .cast(pl.Utf8, strict=False)
-            .fill_null("")
-            .str.replace_all(r"\.0$", "")
-            .str.strip_chars()
-            .alias("_cbg_raw"),
-        )
-        .with_columns(pl.col("_cbg_raw").str.replace_all(r"[^0-9]", "").alias("_cbg_digits"))
-        .with_columns(
-            pl.when(pl.col("_cbg_digits").str.len_chars() >= 1)
-            .then(pl.col("_cbg_digits").str.zfill(12))
-            .otherwise(None)
-            .alias("_geoid12_join"),
-        )
+    df = df.with_columns(
+        pl.col("CensusBlockGroupFipsCode")
+        .map_elements(lambda x: normalize_block_group_geoid12(x), return_dtype=pl.Utf8)
+        .alias("_geoid12_join"),
     )
 
     df = df.join(tiger, left_on="_geoid12_join", right_on="geoid12", how="left")
+
+    if KS_GEOID12_ZCTA_PARQUET.exists():
+        zcta_map = pl.read_parquet(KS_GEOID12_ZCTA_PARQUET)
+        df = df.join(zcta_map, left_on="_geoid12_join", right_on="geoid12", how="left")
+    else:
+        df = df.with_columns(pl.lit(None).cast(pl.Utf8).alias("patient_home_zcta5"))
+
+    _ks_metro = sorted(KS_URBAN_METRO_COUNTY_FIPS5)
+    df = df.with_columns(
+        pl.col("index_department_census_tract")
+        .map_elements(normalize_tract_geoid11, return_dtype=pl.Utf8)
+        .alias("_dept_tract11"),
+    )
+    df = df.with_columns(
+        pl.when(pl.col("_geoid12_join").str.len_chars() == 12)
+        .then(pl.col("_geoid12_join").str.slice(0, 5))
+        .otherwise(None)
+        .alias("patient_census_county_fips_5"),
+        pl.when(pl.col("_geoid12_join").str.len_chars() == 12)
+        .then(pl.col("_geoid12_join").str.slice(0, 11))
+        .otherwise(None)
+        .alias("patient_census_tract_geoid_11"),
+        pl.when(pl.col("_dept_tract11").str.len_chars() == 11)
+        .then(pl.col("_dept_tract11").str.slice(0, 5))
+        .otherwise(None)
+        .alias("index_department_census_county_fips_5"),
+    )
+    df = df.with_columns(
+        pl.when(
+            pl.col("patient_census_county_fips_5").is_null()
+            | pl.col("index_department_census_county_fips_5").is_null()
+        )
+        .then(None)
+        .otherwise(pl.col("patient_census_county_fips_5") == pl.col("index_department_census_county_fips_5"))
+        .alias("patient_same_county_as_index_department"),
+    )
 
     idx_dt = pl.col("index_date").cast(pl.Date)
     anchor = pl.lit(FOLLOWUP_END_ANCHOR).cast(pl.Date)
@@ -668,13 +700,24 @@ def phase_c() -> dict[str, Any]:
         .then(pl.lit(False))
         .otherwise(pl.lit(True))
         .alias("census_block_has_location"),
-        pl.when(pl.col("census_block_population").is_null())
-        .then(pl.lit(None).cast(pl.Boolean))
-        .when(pl.col("census_block_population") <= float(RURAL_POPULATION_MAX))
+        pl.when(
+            pl.col("patient_census_county_fips_5").is_not_null()
+            & (pl.col("patient_census_county_fips_5").str.len_chars() == 5)
+            & pl.col("patient_census_county_fips_5").str.starts_with("20")
+            & pl.col("patient_census_county_fips_5").is_in(_ks_metro)
+        )
+        .then(pl.lit(False))
+        .when(
+            pl.col("patient_census_county_fips_5").is_not_null()
+            & (pl.col("patient_census_county_fips_5").str.len_chars() == 5)
+            & pl.col("patient_census_county_fips_5").str.starts_with("20")
+            & (~pl.col("patient_census_county_fips_5").is_in(_ks_metro))
+        )
         .then(pl.lit(True))
-        .otherwise(pl.lit(False))
+        .when(pl.col("census_block_population").is_not_null())
+        .then(pl.col("census_block_population") <= float(RURAL_SMALL_BLOCKGROUP_POP_MAX))
+        .otherwise(None)
         .alias("is_rural_proxy"),
-        pl.lit(None).cast(pl.Float64).alias("distance_to_index_department_km"),
     )
 
     out = df.select(
@@ -725,7 +768,11 @@ def phase_c() -> dict[str, Any]:
             pl.col("census_block_has_location"),
             pl.col("census_block_population"),
             pl.col("is_rural_proxy"),
-            pl.col("distance_to_index_department_km"),
+            pl.col("patient_same_county_as_index_department"),
+            pl.col("patient_census_county_fips_5"),
+            pl.col("patient_census_tract_geoid_11"),
+            pl.col("index_department_census_county_fips_5"),
+            pl.col("patient_home_zcta5"),
         ]
     )
 
@@ -742,8 +789,9 @@ def phase_c() -> dict[str, Any]:
         "output_parquet": str(PHASE_C_GROUPS_ABCD_PARQUET),
         "null_rates": null_rates,
         "notes": {
-            "distance_to_index_department_km": "Not computed (no tract-centroid geometry in pipeline); column is null.",
-            "is_rural_proxy": f"TRUE when census_block_population <= {RURAL_POPULATION_MAX}; null when population unknown.",
+            "patient_same_county_as_index_department": "TRUE when patient block-group county FIPS (first 5 of GEOID) equals department tract county FIPS; null if either side missing.",
+            "patient_home_zcta5": "2020 ZCTA from spatial join of Tiger BG centroid to ZCTA cb (KS extract only); null if resources/ks_geoid12_zcta20.parquet missing or join miss.",
+            "is_rural_proxy": "Kansas (county FIPS5 startswith 20): TRUE outside KS_URBAN_METRO_COUNTY_FIPS5 metro cores; FALSE in those counties. Other states: TRUE when census_block_population <= RURAL_SMALL_BLOCKGROUP_POP_MAX; else null if population unknown.",
             "approx_age_years": "index_year - PatientBirthYearBin when bin in [1900, index_year]; else null for age bins.",
         },
     }

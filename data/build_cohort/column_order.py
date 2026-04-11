@@ -51,7 +51,11 @@ _COLS_ABCD = (
     "census_block_has_location",
     "census_block_population",
     "is_rural_proxy",
-    "distance_to_index_department_km",
+    "patient_same_county_as_index_department",
+    "patient_census_county_fips_5",
+    "patient_census_tract_geoid_11",
+    "index_department_census_county_fips_5",
+    "patient_home_zcta5",
 )
 
 _COLS_E = (

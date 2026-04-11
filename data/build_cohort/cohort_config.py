@@ -14,6 +14,8 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parents[1]  # datafest/
 DATA_DIR = PROJECT_ROOT / "2026-ASA-DataFest-Data-Files"
+# Built by `python -m build_cohort.gen_ks_bg_zcta` (Tiger BG centroids ∩ 2020 ZCTA cb)
+KS_GEOID12_ZCTA_PARQUET = PACKAGE_DIR / "resources" / "ks_geoid12_zcta20.parquet"
 CACHE_DIR = PACKAGE_DIR.parent / "cache"
 INTERMEDIATE_DIR = CACHE_DIR / "intermediate"
 
@@ -147,8 +149,23 @@ STRESS_TEST_KEYWORDS = (
 )
 CATH_KEYWORDS = ("cath", "angiogram", "pci", "interventional")
 
-# Rural proxy: block group population threshold (document in README)
-RURAL_POPULATION_MAX = 500
+# Non-KS rural-like heuristic when only block-group population is known (optional tier)
+RURAL_SMALL_BLOCKGROUP_POP_MAX = 2500
+
+# Kansas counties treated as **dense urban cores** only (5-digit state+county FIPS).
+# Other KS counties with a known county FIPS are `is_rural_proxy` = TRUE (nonmetro / rural
+# and suburban fringe for this analysis). This is intentionally tighter than full OMB CBSA
+# county lists so the flag matches a predominantly-rural referral pattern.
+KS_URBAN_METRO_COUNTY_FIPS5: frozenset[str] = frozenset(
+    {
+        "20091",  # Johnson — Kansas City core
+        "20209",  # Wyandotte — Kansas City core
+        "20173",  # Sedgwick — Wichita core
+        "20177",  # Shawnee — Topeka core
+        "20045",  # Douglas — Lawrence
+        "20161",  # Riley — Manhattan
+    }
+)
 
 # SDOH domain slugs (column prefixes sdoh_<domain>_asked / _positive)
 SDOH_DOMAINS = (

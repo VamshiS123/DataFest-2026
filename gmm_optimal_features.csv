@@ -1,6 +1,0 @@
-feature,rf_rank,rf_importance
-n_encounters_prior_180d,1,0.14518057328653833
-index_month,2,0.05251408684255054
-patient_age_bin_at_index,3,0.052196843168538856
-index_department_key,10,0.029854070888560794
-mychart_activated,21,0.015271147693334599

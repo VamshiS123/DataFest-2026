@@ -1,0 +1,11 @@
+variable,importance
+n_encounters_prior_180d,24%
+census_block_population,12%
+index_month,11%
+index_length_of_stay_hours,8%
+patient_birth_year_bin,8%
+patient_age_bin_at_index,8%
+index_department_name,8%
+index_department_key,8%
+index_dow,8%
+index_attending_provider_key,6%

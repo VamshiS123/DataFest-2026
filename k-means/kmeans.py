@@ -1,114 +1,39 @@
 import pandas as pd
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
-from sklearn.preprocessing import LabelEncoder
+from sklearn.mixture import GaussianMixture
+from sklearn.cluster import KMeans
+from sklearn.svm import SVC
+from sklearn.preprocessing import StandardScaler, LabelEncoder
 from sklearn.impute import SimpleImputer
+from sklearn.decomposition import PCA
+from sklearn.metrics import accuracy_score
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
 
 # ── 1. Load data ─────────────────────────────────────────────────────────────
 df = pd.read_csv("data\\cohort_with_county_context.csv")
 df = df.copy()
 
-TARGET_COL = "n_followup_encounters_90d"
-
+TARGET_COL      = "n_followup_encounters_90d"
 followup_raw    = df[TARGET_COL].copy()
 followup_binary = (followup_raw > 0).astype(int)
 
-# ── 2. Define exclusions FIRST ───────────────────────────────────────────────
-manual_exclusions = [
-    # --- LEAKAGE: post-index outcomes ---
-    "n_followup_encounters_90d",
-    "n_ed_revisits_90d",
-    "had_any_followup_event",
-    "pathway_sequence",
-    "terminal_state",
-    "days_to_right_censor",
-    "flag_right_censored_lite",
-
-    # --- IDs & raw dates ---
-    "patient_key",
-    "index_encounter_key",
-    "index_date",
-    "index_diagnosis_key",
-
-    # --- Raw geographic IDs ---
-    "patient_home_zcta5",
-    "patient_census_tract_geoid_11",
-    "patient_census_county_fips_5",
-    "index_department_census_tract",
-    "index_department_census_county_fips_5",
-    "census_block_group_fips",
-    "census_block_has_location",
-    "county_fips",
-
-    # --- Data quality flags ---
-    "flag_missing_sex",
-    "flag_missing_census",
-    "flag_missing_department",
-
-    # --- Raw PLACES scores ---
-    "places_access2", "places_arthritis", "places_binge", "places_bphigh",
-    "places_bpmed", "places_cancer", "places_casthma", "places_chd",
-    "places_checkup", "places_cholscreen", "places_cognition", "places_colon_screen",
-    "places_copd", "places_csmoking", "places_dental", "places_depression",
-    "places_diabetes", "places_disability", "places_emotionspt", "places_foodinsecu",
-    "places_foodstamp", "places_ghlth", "places_hearing", "places_highchol",
-    "places_housinsecu", "places_independlive", "places_lacktrpt", "places_loneliness",
-    "places_lpa", "places_mammouse", "places_mhlth", "places_mobility",
-    "places_obesity", "places_phlth", "places_selfcare", "places_shututility",
-    "places_sleep", "places_stroke", "places_teethlost", "places_vision",
-    "places_social_need_index", "places_disease_burden_index", "places_has_data",
-
-    # --- Redundant geographic/distance ---
-    "distance_to_topeka_km",
-    "county_population_2020",
-
-    # --- Newly excluded ---
-    "index_diagnosis_name", "index_diagnosis_value", "index_diagnosis_subcategory",
-    "omb_ethnicity", "mychart_activated", "distance_tier", "places_chd_burden_tier",
-    "n_ed_visits_prior_180d", "had_prior_hypertension_dx", "index_encounter_type",
-    "places_uninsured_tier", "places_transport_barrier_tier", "county_population_tier",
-    "index_department_type", "index_attending_specialty", "patient_same_county_as_index_department",
-    "index_is_imaging", "is_rural_county", "sdoh_any_screened", "index_is_primary_care",
-    "had_prior_cardiac_dx", "index_admission_source", "had_prior_diabetes_dx",
-    "index_is_cardiology", "in_svh_service_area", "index_attending_type",
-    "index_is_clearly_cardiac_candidate", "sdoh_food_insecurity_asked",
-    "index_is_urgent_care", "sdoh_transportation_asked", "index_resulted_in_admission",
-    "sdoh_financial_strain_asked", "index_is_ed_visit", "had_prior_anxiety_dx",
-    "is_deceased", "sdoh_housing_stability_asked", "sdoh_ipv_asked",
-    "sdoh_alcohol_use_asked", "had_prior_copd_dx", "sdoh_utilities_asked",
-    "sdoh_stress_asked", "sdoh_physical_activity_asked", "sdoh_social_connections_asked",
-    "sdoh_any_positive", "sdoh_social_connections_positive", "sdoh_physical_activity_positive",
-    "sdoh_depression_asked", "sdoh_food_insecurity_positive", "sdoh_housing_stability_positive",
-    "sdoh_financial_strain_positive", "sdoh_transportation_positive", "sdoh_alcohol_use_positive",
-    "sdoh_depression_positive", "sdoh_ipv_positive", "had_prior_chest_pain",
-    "sdoh_utilities_positive", "sdoh_stress_positive",
-    "index_department_specialty", "index_visit_type", "index_year",
-    "smoking_status", "mychart_status", "sex_assigned_at_birth",
-    "smoking_status_clean", "patient_age_group", "omb_race", "first_race",
-    "n_cardiology_visits_prior_180d",
+# ── 2. Significant variables ──────────────────────────────────────────────────
+SIGNIFICANT_VARS = [
+    "n_encounters_prior_180d",
+    "patient_age_bin_at_index",
+    "census_block_population",
+    "sex_assigned_at_birth",
+    "omb_race",
+    "omb_ethnicity",
 ]
+SIGNIFICANT_VARS = [v for v in SIGNIFICANT_VARS if v in df.columns]
+print(f"Using {len(SIGNIFICANT_VARS)} variables: {SIGNIFICANT_VARS}")
 
-# ── 3. Drop target + exclusions ──────────────────────────────────────────────
-df_features = df.drop(columns=[TARGET_COL])
-
-all_cols     = df_features.columns.tolist()
-leakage_cols = (
-    [c for c in all_cols if c.startswith("days_to_first")] +
-    [c for c in all_cols if c.startswith("had_") and c.endswith("_90d")] +
-    [c for c in all_cols if c.startswith("outcome_")]
-)
-all_exclusions = list(set(leakage_cols + manual_exclusions))
-df_features    = df_features.drop(columns=[c for c in all_exclusions if c in df_features.columns])
-
-# ── 4. Encode categoricals ───────────────────────────────────────────────────
-df_numeric     = df_features.select_dtypes(include=[np.number])
-df_categorical = df_features.select_dtypes(include=["object", "bool", "category"])
-
-print(f"Numeric columns:     {df_numeric.shape[1]}")
-print(f"Categorical columns: {df_categorical.shape[1]}")
-print(f"Categorical vars:    {df_categorical.columns.tolist()}")
+# ── 3. Encode, impute, scale ──────────────────────────────────────────────────
+df_model       = df[SIGNIFICANT_VARS].copy()
+df_numeric     = df_model.select_dtypes(include=[np.number])
+df_categorical = df_model.select_dtypes(include=["object", "bool", "category", "str"])
 
 df_encoded = df_categorical.copy()
 for col in df_encoded.columns:
@@ -116,98 +41,178 @@ for col in df_encoded.columns:
     df_encoded[col] = df_encoded[col].fillna("missing").astype(str)
     df_encoded[col] = le.fit_transform(df_encoded[col])
 
-# ── 5. Combine, impute ───────────────────────────────────────────────────────
-df_combined   = pd.concat([df_numeric, df_encoded], axis=1)
-feature_names = df_combined.columns.tolist()
-
-kept_mask     = ~np.all(np.isnan(df_combined.values), axis=0)
-df_combined   = df_combined.loc[:, kept_mask]
-feature_names = df_combined.columns.tolist()
+df_model      = pd.concat([df_numeric, df_encoded], axis=1)
+kept_mask     = ~np.all(np.isnan(df_model.values), axis=0)
+df_model      = df_model.loc[:, kept_mask]
+feature_names = df_model.columns.tolist()
 
 imputer   = SimpleImputer(strategy="mean")
-X_imputed = imputer.fit_transform(df_combined)
+X_imputed = imputer.fit_transform(df_model)
 
-print(f"\nFinal feature count: {len(feature_names)}")
-print(f"Class balance — No Followup: {(followup_binary==0).sum():,} | Followup: {(followup_binary==1).sum():,}")
-for f in feature_names:
-    print(f"  - {f}")
+scaler   = StandardScaler()
+X_scaled = scaler.fit_transform(X_imputed)
 
-# ── 6. Train/test split ──────────────────────────────────────────────────────
-X_train, X_test, y_train, y_test = train_test_split(
-    X_imputed, followup_binary,
-    test_size=0.2,
-    random_state=42,
-    stratify=followup_binary
+# ── 4. PCA → 2D for visualization ────────────────────────────────────────────
+print("Running PCA...")
+pca           = PCA(n_components=2, random_state=42)
+X_pca         = pca.fit_transform(X_scaled)
+var_explained = pca.explained_variance_ratio_
+print(f"PCA variance explained: PC1={var_explained[0]*100:.1f}% | PC2={var_explained[1]*100:.1f}%")
+
+# Subsample for performance
+MAX_PLOT_POINTS = 5000
+if len(X_pca) > MAX_PLOT_POINTS:
+    idx_sample = np.random.choice(len(X_pca), MAX_PLOT_POINTS, replace=False)
+else:
+    idx_sample = np.arange(len(X_pca))
+
+X_pca_sample      = X_pca[idx_sample]
+followup_sample   = followup_binary.iloc[idx_sample].values
+
+# ── 5. Elbow method ───────────────────────────────────────────────────────────
+inertias = []
+k_range  = range(2, 10)
+for k in k_range:
+    km = KMeans(n_clusters=k, random_state=42, n_init=10)
+    km.fit(X_scaled)
+    inertias.append(km.inertia_)
+
+plt.figure(facecolor="#0f1117")
+plt.gca().set_facecolor("#1a1d27")
+plt.plot(k_range, inertias, marker="o", color="#00c9a7", linewidth=2)
+plt.xlabel("Number of clusters (k)", color="#aaaaaa")
+plt.ylabel("Inertia", color="#aaaaaa")
+plt.title("Elbow Method — Optimal k", color="white", fontweight="bold")
+plt.tick_params(colors="#aaaaaa")
+plt.savefig("elbow.png", dpi=150, bbox_inches="tight", facecolor="#0f1117")
+plt.show()
+print("✅ Elbow plot saved to elbow.png")
+
+# ── 5. K-Means ────────────────────────────────────────────────────────────────────
+print("Running K-Means...")
+kmeans = KMeans(n_clusters=2, random_state=42, n_init=10)  # instead of GaussianMixture
+labels = kmeans.fit_predict(X_scaled)
+
+temp_df       = pd.DataFrame({"cluster": labels, "followup": followup_binary.values})
+followup_rate = temp_df.groupby("cluster")["followup"].mean()
+no_f_cluster  = followup_rate.idxmin()
+yes_f_cluster = followup_rate.idxmax()
+label_map     = {no_f_cluster: "No Followup", yes_f_cluster: "Followup"}
+
+kmeans_labels_sample = pd.Series(labels).iloc[idx_sample].map(label_map).values
+acc = accuracy_score(
+    followup_binary.values,
+    pd.Series(labels).map({no_f_cluster: 0, yes_f_cluster: 1}).values
 )
-print(f"\nTrain size: {len(X_train):,} | Test size: {len(X_test):,}")
+print(f"K-Means accuracy: {acc:.4f} ({acc*100:.1f}%)")
 
-# ── 7. Train Random Forest ───────────────────────────────────────────────────
-print("\nTraining Random Forest...")
-clf = RandomForestClassifier(
-    n_estimators=200,
-    random_state=42,
-    class_weight="balanced",
-    n_jobs=-1
+# ── 6. SVM (trained on 2D PCA for visualization) ─────────────────────────────
+print("Training SVM (this may take a moment)...")
+svm = SVC(kernel="rbf", class_weight="balanced", probability=True, random_state=42)
+svm.fit(X_pca_sample, followup_sample)
+
+# Decision boundary mesh
+x_min, x_max = X_pca[:, 0].min() - 0.5, X_pca[:, 0].max() + 0.5
+y_min, y_max = X_pca[:, 1].min() - 0.5, X_pca[:, 1].max() + 0.5
+xx, yy       = np.meshgrid(np.linspace(x_min, x_max, 300),
+                            np.linspace(y_min, y_max, 300))
+Z = svm.predict_proba(np.c_[xx.ravel(), yy.ravel()])[:, 1].reshape(xx.shape)
+print("SVM decision boundary computed.")
+
+# ── 7. Build plot dataframe ───────────────────────────────────────────────────
+plot_df = pd.DataFrame({
+    "PC1":        X_pca_sample[:, 0],
+    "PC2":        X_pca_sample[:, 1],
+    "kmeans_label":  kmeans_labels_sample,
+    "actual":     pd.Series(followup_sample).map({0: "No Followup", 1: "Followup"}).values
+})
+
+# ── 8. Plot ───────────────────────────────────────────────────────────────────
+COLORS = {"Followup": "#00c9a7", "No Followup": "#ff6b6b"}
+ALPHA  = 0.45
+SIZE   = 8
+
+fig, axes = plt.subplots(1, 3, figsize=(24, 7))
+fig.patch.set_facecolor("#0f1117")
+
+for ax in axes:
+    ax.set_facecolor("#1a1d27")
+    ax.tick_params(colors="#aaaaaa", labelsize=9)
+    for spine in ax.spines.values():
+        spine.set_edgecolor("#333344")
+
+# ── Left: kmeans clusters ────────────────────────────────────────────────────────
+for lbl, color in COLORS.items():
+    mask = plot_df["kmeans_label"] == lbl
+    axes[0].scatter(
+        plot_df.loc[mask, "PC1"], plot_df.loc[mask, "PC2"],
+        c=color, alpha=ALPHA, s=SIZE, linewidths=0, label=lbl
+    )
+
+# kmeans centroids in PCA space
+centroids_pca = pca.transform(kmeans.cluster_centers_)
+for cluster_id, (cx, cy) in enumerate(centroids_pca):
+    lbl   = label_map[cluster_id]
+    color = COLORS[lbl]
+    axes[0].scatter(cx, cy, c=color, s=200, marker="X",
+                    edgecolors="white", linewidths=1.5, zorder=5)
+    axes[0].annotate(f"{lbl}\ncentroid", (cx, cy),
+                     textcoords="offset points", xytext=(8, 6),
+                     fontsize=8, color=color, fontweight="bold")
+
+axes[0].set_title(f"K-Means Clusters (accuracy: {acc*100:.1f}%)",
+                  color="white", fontsize=13, pad=12, fontweight="bold")
+axes[0].set_xlabel(f"PC1 ({var_explained[0]*100:.1f}% variance)", color="#aaaaaa", fontsize=10)
+axes[0].set_ylabel(f"PC2 ({var_explained[1]*100:.1f}% variance)", color="#aaaaaa", fontsize=10)
+axes[0].legend(handles=[mpatches.Patch(color=c, label=l) for l, c in COLORS.items()],
+               facecolor="#1a1d27", edgecolor="#333344", labelcolor="white", fontsize=9)
+
+# ── Middle: SVM decision boundary ────────────────────────────────────────────
+axes[1].contourf(xx, yy, Z, levels=50, cmap="RdYlGn", alpha=0.4)
+axes[1].contour(xx, yy, Z, levels=[0.5], colors="white", linewidths=1.5, linestyles="--")
+
+for lbl, color in COLORS.items():
+    mask = plot_df["actual"] == lbl
+    axes[1].scatter(
+        plot_df.loc[mask, "PC1"], plot_df.loc[mask, "PC2"],
+        c=color, alpha=ALPHA, s=SIZE, linewidths=0, label=lbl
+    )
+
+axes[1].set_title("SVM Decision Boundary",
+                  color="white", fontsize=13, pad=12, fontweight="bold")
+axes[1].set_xlabel(f"PC1 ({var_explained[0]*100:.1f}% variance)", color="#aaaaaa", fontsize=10)
+axes[1].set_ylabel(f"PC2 ({var_explained[1]*100:.1f}% variance)", color="#aaaaaa", fontsize=10)
+axes[1].legend(handles=[mpatches.Patch(color=c, label=l) for l, c in COLORS.items()],
+               facecolor="#1a1d27", edgecolor="#333344", labelcolor="white", fontsize=9)
+axes[1].text(x_min + 0.2, y_max - 0.3, "← Predicted\nNo Followup",
+             color="#ff6b6b", fontsize=8, fontweight="bold")
+axes[1].text(x_max - 2.5, y_max - 0.3, "Predicted\nFollowup →",
+             color="#00c9a7", fontsize=8, fontweight="bold")
+
+# ── Right: actual followup labels ─────────────────────────────────────────────
+for lbl, color in COLORS.items():
+    mask = plot_df["actual"] == lbl
+    axes[2].scatter(
+        plot_df.loc[mask, "PC1"], plot_df.loc[mask, "PC2"],
+        c=color, alpha=ALPHA, s=SIZE, linewidths=0, label=lbl
+    )
+
+axes[2].set_title("Actual Followup Labels",
+                  color="white", fontsize=13, pad=12, fontweight="bold")
+axes[2].set_xlabel(f"PC1 ({var_explained[0]*100:.1f}% variance)", color="#aaaaaa", fontsize=10)
+axes[2].set_ylabel(f"PC2 ({var_explained[1]*100:.1f}% variance)", color="#aaaaaa", fontsize=10)
+axes[2].legend(handles=[mpatches.Patch(color=c, label=l) for l, c in COLORS.items()],
+               facecolor="#1a1d27", edgecolor="#333344", labelcolor="white", fontsize=9)
+
+fig.suptitle(
+    "Patient Followup Analysis — K-Means Clustering | SVM Boundary | Actual Labels\n"
+    f"PCA Projection ({var_explained[0]*100:.1f}% + {var_explained[1]*100:.1f}% = "
+    f"{sum(var_explained)*100:.1f}% variance explained)",
+    color="white", fontsize=14, fontweight="bold", y=1.02
 )
-clf.fit(X_train, y_train)
 
-# ── 8. Evaluate ──────────────────────────────────────────────────────────────
-y_pred = clf.predict(X_test)
-y_prob = clf.predict_proba(X_test)[:, 1]
-acc    = accuracy_score(y_test, y_pred)
-
-print(f"\n{'═'*55}")
-print(f"  Accuracy: {acc:.4f} ({acc*100:.1f}%)")
-print(f"{'═'*55}")
-print("\nClassification Report:")
-print(classification_report(y_test, y_pred, target_names=["No Followup", "Followup"]))
-
-cm = confusion_matrix(y_test, y_pred)
-print("Confusion Matrix:")
-print(f"                  Predicted No Followup   Predicted Followup")
-print(f"  Actual No Followup       {cm[0,0]:>6,}               {cm[0,1]:>6,}")
-print(f"  Actual Followup          {cm[1,0]:>6,}               {cm[1,1]:>6,}")
-
-# ── 9. Feature importance ────────────────────────────────────────────────────
-importances = pd.Series(clf.feature_importances_, index=feature_names)
-top20       = importances.nlargest(20)
-
-print(f"\n{'═'*55}")
-print("Top 20 Most Important Variables:")
-print(f"{'═'*55}")
-print(f"  {'Variable':<40} {'Importance':>10}")
-print("  " + "-"*52)
-for feat, imp in top20.items():
-    print(f"  {feat:<40} {imp:>10.4f}")
-
-# ── 10. Predict on full dataset & save ───────────────────────────────────────
-df["predicted_followup"]       = clf.predict(X_imputed)
-df["predicted_followup_label"] = df["predicted_followup"].map({0: "No Followup", 1: "Followup"})
-df["followup_probability"]     = clf.predict_proba(X_imputed)[:, 1]
-df["actual_followup_binary"]   = followup_binary.values
-df["actual_followup_count"]    = followup_raw.values
-
-# ── 11. Summary by predicted group ───────────────────────────────────────────
-print(f"\n{'═'*55}")
-print("Actual Followup Counts by Predicted Group:")
-print(f"{'═'*55}")
-print(df.groupby("predicted_followup_label")["actual_followup_count"]
-      .describe().round(2).to_string())
-
-print("\nPatients with 0 followups per predicted group:")
-print(df[df["actual_followup_count"] == 0]
-      .groupby("predicted_followup_label").size().to_string())
-
-print("\nPatients with 1+ followups per predicted group:")
-print(df[df["actual_followup_count"] > 0]
-      .groupby("predicted_followup_label").size().to_string())
-
-# ── 12. Save outputs ─────────────────────────────────────────────────────────
-df.to_csv("patient_data_predicted.csv", index=False)
-
-importances_df = importances.reset_index()
-importances_df.columns = ["variable", "importance"]
-importances_df.sort_values("importance", ascending=False).to_csv("feature_importances.csv", index=False)
-
-print(f"\n✅ Predictions saved to patient_data_predicted.csv")
-print(f"✅ Feature importances saved to feature_importances.csv")
+plt.tight_layout()
+plt.savefig("kmeans_svm_actual_clusters.png", dpi=150, bbox_inches="tight",
+            facecolor=fig.get_facecolor())
+plt.show()
+print("✅ Plot saved to kmeans_svm_actual_clusters.png")
